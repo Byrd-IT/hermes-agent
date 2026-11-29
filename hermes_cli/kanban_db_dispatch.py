@@ -940,6 +940,16 @@ _PROTOCOL_VIOLATION_FAILURE_LIMIT = 3
 # Closed runs to walk when counting the streak; it trips at a handful anyway.
 _PROTOCOL_VIOLATION_SCAN_LIMIT = 50
 
+# A managed-worker loss (``worker_lost`` recorded by the owner) says nothing about the
+# CARD. One shared-infra blip — a gateway event-loop stall, a sqlite writer-mutex
+# timeout — kills several UNRELATED workers in the same tick, and their errors all
+# normalize to ``pid N ... [managed worker lost: <reason>]``: identical fingerprints by
+# construction, so the ">= 3 identical errors this tick" systemic rule would force-trip
+# every one of those cards to ``blocked``/sticky at failure 1 without any of them having
+# looped. This class therefore gets its own bounded budget instead: one loss retries,
+# three consecutive losses for the SAME card block it.
+_WORKER_LOST_FAILURE_LIMIT = 3
+
 
 def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
     """Count the task's trailing run of clean-exit protocol violations.
@@ -1248,7 +1258,10 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
     ``consecutive_failures`` (per-task ``max_retries`` takes precedence);
     systemic same-error crashes (>= 3 identical fingerprints this tick) and
     terminal provider errors (credential revoked, model gone — a retry cannot
-    heal them) trip immediately.
+    heal them) trip immediately. A managed-worker loss is EXEMPT from the
+    systemic rule and gets its own bounded budget (``_WORKER_LOST_FAILURE_LIMIT``):
+    its fingerprint is shared by unrelated cards, so an infra blip that kills
+    several workers in one tick must not park all of them at failure 1.
     """
     auto_blocked: list[str] = []
     fp_counts: dict[str, int] = {}
@@ -1302,7 +1315,14 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 event_payload_extra={"pid": pid, "claimer": claimer, "terminal_provider": True},
             )
         else:
-            is_systemic = fp_counts.get(_error_fingerprint(error_text), 0) >= 3
+            # ``worker_lost``: the owner recorded that a managed worker died (gateway
+            # stall, EOF on the handshake, sqlite writer-mutex timeout). Its error text
+            # carries no task-specific detail, so ANY infra blip that kills 3+ unrelated
+            # workers in one tick makes their fingerprints identical. That is not a
+            # systemic failure of the cards, so it never sets ``is_systemic``.
+            worker_lost = bool(dead.event_payload.get("worker_lost"))
+            is_systemic = (not worker_lost
+                           and fp_counts.get(_error_fingerprint(error_text), 0) >= 3)
             extra = {"pid": pid, "claimer": claimer}
             if is_systemic:
                 # Trips at 1, below any ``failure_limit``: hold it for an operator.
@@ -1311,7 +1331,11 @@ def _account_crashes(conn: sqlite3.Connection, crash_details: list) -> list[str]
                 conn, tid,
                 error=error_text,
                 outcome="crashed",
-                failure_limit=1 if is_systemic else None,
+                # A loss is bounded, not sticky: 3 consecutive losses for the SAME card
+                # block it, while one isolated loss (or one loss each across unrelated
+                # cards) just retries. Per-task ``max_retries`` still wins inside.
+                failure_limit=(_WORKER_LOST_FAILURE_LIMIT if worker_lost
+                               else 1 if is_systemic else None),
                 release_claim=False,
                 end_run=False,
                 event_payload_extra=extra,

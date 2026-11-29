@@ -143,20 +143,20 @@ def test_a_killed_managed_worker_is_disposed_of_within_one_tick(board):
 def test_a_killed_managed_worker_blocks_the_card_at_the_failure_limit(board):
     """The breaker covers this class: one loss short of the limit, the next loss blocks.
 
-    ``_account_crashes`` books a plain crash against ``DEFAULT_FAILURE_LIMIT`` (the sweep
-    resolves the threshold there rather than against the dispatcher's ``failure_limit``),
-    so the card is seeded one failure short of that limit instead of pinning a threshold
-    this path never reads.
+    ``_account_crashes`` books a managed-worker loss against its own bounded budget
+    (``_WORKER_LOST_FAILURE_LIMIT``, resolved in the sweep rather than against the
+    dispatcher's ``failure_limit``), so the card is seeded one failure short of that limit
+    instead of pinning a threshold this path never reads.
     """
     board.running("t_killed", claim_expires_in=900, heartbeat_age=30,
                   worker_lost="managed_worker_failed")
     board.conn.execute("UPDATE tasks SET consecutive_failures = ? WHERE id = 't_killed'",
-                       (kbd.DEFAULT_FAILURE_LIMIT - 1,))
+                       (kbd._WORKER_LOST_FAILURE_LIMIT - 1,))
     board.conn.commit()
     board.tick()
     row = board.state("t_killed")
     assert row["status"] == "blocked"
-    assert row["consecutive_failures"] == kbd.DEFAULT_FAILURE_LIMIT
+    assert row["consecutive_failures"] == kbd._WORKER_LOST_FAILURE_LIMIT
     kinds = [r["kind"] for r in board.conn.execute(
         "SELECT kind FROM task_events WHERE task_id = 't_killed' ORDER BY id")]
     assert "gave_up" in kinds
@@ -306,3 +306,131 @@ def test_a_loss_recorded_against_a_superseded_run_is_dropped(board):
     board.conn.commit()
     record_worker_loss(policy, "managed_worker_failed", pid=1234, bound=False)
     assert count() == 1
+
+
+# --- a worker-loss WAVE is not a systemic failure of all those cards ------------------------
+# ``_account_crashes`` force-trips every crash whose error fingerprint repeats >= 3 times in
+# ONE tick (``failure_limit=1``, sticky): a genuinely looping identical failure. A lost
+# managed worker's error text carries no task-specific detail — ``pid N ... [managed worker
+# lost: <reason>]`` — so one shared-infra blip (gateway event-loop stall, sqlite writer-mutex
+# timeout) that kills 3+ UNRELATED workers in the same tick satisfied that rule for all of
+# them and parked every card at failure 1 until a human unblocked it. A loss is now exempt
+# from the systemic rule and spends its own bounded budget (``_WORKER_LOST_FAILURE_LIMIT``).
+
+def _next_attempt(board, tid: str, reason: str = "managed_worker_failed") -> int:
+    """Open a NEW running attempt for a card a reclaim just put back at ``ready``.
+
+    Mirrors ``_Board.running``: a fresh run under a live claim, an owner receipt the owner
+    settled ``terminal/interrupted``, and the loss the owner then records. The card keeps its
+    ``consecutive_failures`` — the retry is the next attempt at the SAME task.
+    """
+    worker_pid = _absent_pid(base=3_910_000)
+    lock = f"{HOST}:{_absent_pid(base=3_920_000)}"
+    started = NOW - 120
+    run_id = int(board.conn.execute(
+        "INSERT INTO task_runs (task_id, profile, status, claim_lock, claim_expires, worker_pid, started_at) "
+        "VALUES (?, 'fan', 'running', ?, ?, ?, ?)",
+        (tid, lock, NOW + 900, worker_pid, started),
+    ).lastrowid)
+    board.conn.execute(
+        "UPDATE tasks SET status = 'running', claim_lock = ?, claim_expires = ?, worker_pid = ?, "
+        "worker_started_at = ?, last_heartbeat_at = NULL, current_run_id = ?, started_at = ? WHERE id = ?",
+        (lock, NOW + 900, worker_pid, FINGERPRINT, run_id, started, tid),
+    )
+    board.event(tid, run_id, "claimed", {"lock": lock, "expires": NOW + 900}, started)
+    board.event(tid, run_id, "spawned", {"pid": worker_pid, "started_at": FINGERPRINT}, started)
+    request_id = f'kanban:["default","{tid}",{run_id}]'
+    board.event(tid, run_id, "owner_admitted",
+                {"db": str(board.ledger), "session_id": "sess-1", "pid": _absent_pid(base=3_950_000),
+                 "request_id": request_id}, started + 3)
+    seed_admission(board.store, "sess-1", request_id, "terminal", "interrupted")
+    board.event(tid, run_id, "worker_lost",
+                {"reason": reason, "claim_lock": lock, "run_id": run_id, "pid": worker_pid,
+                 "bound": False}, started + 24)
+    board.conn.commit()
+    return run_id
+
+
+def _gave_up(board, tid: str) -> list[dict]:
+    return [json.loads(r["payload"]) for r in board.conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'gave_up' ORDER BY id", (tid,))]
+
+
+def test_a_worker_loss_wave_across_unrelated_cards_does_not_block_them(board):
+    """One shared-infra blip that kills 3 UNRELATED managed workers in one tick must not
+    stick-trip any of them: the identical ``[managed worker lost: ...]`` fingerprint is an
+    artifact of the reason text, not evidence that each card looped. Each card keeps a
+    retry (one failure spent of its own bounded budget), still ``ready`` and not sticky.
+    """
+    tids = ["t_wave_a", "t_wave_b", "t_wave_c"]
+    run_ids = [board.running(tid, claim_expires_in=900, heartbeat_age=30,
+                             worker_lost="managed_worker_failed") for tid in tids]
+    result = board.tick(failure_limit=2)
+
+    assert result.auto_blocked == []                   # the old >=3-identical trip blocked all 3
+    assert sorted(result.crashed) == sorted(tids)
+    for tid, run_id in zip(tids, run_ids):
+        row = board.state(tid)
+        assert row["status"] == "ready", (tid, row["status"])
+        assert row["consecutive_failures"] == 1, (tid, row["consecutive_failures"])
+        assert board.run(run_id)["outcome"] == "crashed"
+        assert "managed worker lost: managed_worker_failed" in board.run(run_id)["error"]
+        assert _gave_up(board, tid) == []              # no breaker trip, no sticky block
+    # Sticky would keep them blocked through promotion; they must stay retryable.
+    again = board.tick(failure_limit=2)
+    assert again.crashed == [] and again.auto_blocked == []
+    for tid in tids:
+        assert board.state(tid)["status"] == "ready", tid
+
+
+def test_a_card_losing_its_worker_three_times_in_a_row_still_blocks_at_its_bounded_budget(board):
+    """The loss budget is BOUNDED, not an infinite-retry loophole: the SAME card losing its
+    managed worker on three consecutive attempts blocks with ``gave_up`` at
+    ``_WORKER_LOST_FAILURE_LIMIT`` — one more retry than the old plain-crash default, and
+    strictly bounded.
+    """
+    board.running("t_repeat", claim_expires_in=900, heartbeat_age=30,
+                  worker_lost="managed_worker_failed")
+    board.tick(failure_limit=2)
+    assert board.state("t_repeat")["consecutive_failures"] == 1
+    assert board.state("t_repeat")["status"] == "ready"
+
+    _next_attempt(board, "t_repeat")
+    board.tick(failure_limit=2)
+    assert board.state("t_repeat")["consecutive_failures"] == 2
+    assert board.state("t_repeat")["status"] == "ready"
+
+    _next_attempt(board, "t_repeat")
+    result = board.tick(failure_limit=2)
+    row = board.state("t_repeat")
+    assert row["status"] == "blocked", row["status"]
+    assert row["consecutive_failures"] == kbd._WORKER_LOST_FAILURE_LIMIT
+    assert "t_repeat" in result.auto_blocked
+    (trip,) = _gave_up(board, "t_repeat")
+    assert trip["effective_limit"] == kbd._WORKER_LOST_FAILURE_LIMIT
+    assert trip["limit_source"] == "dispatcher"
+
+
+def test_an_identical_generic_crash_wave_is_still_systemic_and_sticky(board):
+    """Regression guard: the real systemic-failure protection is untouched. Three DIFFERENT
+    cards dying with a truly identical, non-managed-worker-loss crash (a bare ``pid N not
+    alive``, no ``worker_lost`` event) still force-trip at ``failure_limit=1``, sticky.
+    """
+    tids = ["t_sys_a", "t_sys_b", "t_sys_c"]
+    for tid in tids:
+        board.running(tid, claim_expires_in=900, heartbeat_age=30, owner=False)
+    result = board.tick(failure_limit=2)
+
+    assert sorted(result.auto_blocked) == sorted(tids)
+    for tid in tids:
+        row = board.state(tid)
+        assert row["status"] == "blocked", (tid, row["status"])
+        assert row["consecutive_failures"] == 1, (tid, row["consecutive_failures"])
+        (trip,) = _gave_up(board, tid)
+        assert trip["sticky"] is True
+        assert trip["effective_limit"] == 1
+    # Sticky survives promotion, exactly as before.
+    board.tick(failure_limit=2)
+    for tid in tids:
+        assert board.state(tid)["status"] == "blocked", tid
+
