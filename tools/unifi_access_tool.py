@@ -12,6 +12,7 @@ UniFi-Site.yaml, resolves the credentials, and makes the API call.
 """
 
 import json
+import os
 import urllib.request
 import urllib.error
 import ssl
@@ -24,7 +25,8 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 # Path to the UniFi Site config
-SITE_CONFIG_PATH = Path("/home/brandonabyrd/.hermes/secrets/UniFi-Site.yaml")
+# The real path comes from UNIFI_SITE_CONFIG (private settings); the default is under the user's own home.
+SITE_CONFIG_PATH = Path(os.environ.get("UNIFI_SITE_CONFIG") or (Path.home() / ".hermes" / "secrets" / "UniFi-Site.yaml"))
 
 # SSL context that skips cert verification (Access uses self-signed certs)
 _SSL_CTX = ssl.create_default_context()
@@ -53,7 +55,7 @@ def _resolve_access_credentials(site_name: str) -> Dict[str, str]:
     Resolve Access API credentials for a given site.
 
     Returns dict with:
-      - access_base: base URL including port (e.g., https://10.10.2.2:12445)
+      - access_base: base URL including port (e.g., https://192.0.2.2:12445)
       - access_token: Bearer token
       - site_group: site group name
 
@@ -422,7 +424,7 @@ def unifi_access_reset_door(site_name: str, door_id: str, **kwargs) -> Dict[str,
 # Common site_name parameter description
 _SITE_DESC = (
     "Name of the UniFi site. Use the site name from UniFi-Site.yaml "
-    "(e.g., 'Byrd_Ranch_Gate', 'Byrd_Ranch_Shop'). Case-insensitive, "
+    "(e.g., 'Example_Gate', 'Example_Shop'). Case-insensitive, "
     "partial matches supported."
 )
 _DOOR_ID_DESC = (
