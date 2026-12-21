@@ -780,9 +780,9 @@ _LOOP_FP_CFG = {"tirith_enabled": True, "tirith_path": "tirith",
 
 # The exact watcher shape from t_0fb18e49 (benign bounded poll-watcher).
 _FP_LOOP_CMD = ("while [ ! -f /tmp/tpwd_repro_done ]; do sleep 30; "
-                "ls /home/brandonabyrd/projects/supervisor/logs | grep 2026-09-16; done")
+                "ls /home/user/projects/supervisor/logs | grep 2026-09-16; done")
 _FP_LOOP_REWRITTEN = ("while test ! -f /tmp/tpwd_repro_done; do sleep 30; "
-                      "ls /home/brandonabyrd/projects/supervisor/logs | grep 2026-09-16; done")
+                      "ls /home/user/projects/supervisor/logs | grep 2026-09-16; done")
 
 
 class TestLoopAnalysisIncompleteSuppressor:
@@ -1025,7 +1025,7 @@ class TestLoopAnalysisIncompleteSuppressor:
                      "title": "some other title"}]) is False
 
 
-_REAL_TIRITH = "/home/brandonabyrd/.hermes/profiles/ops-infra/bin/tirith"
+_REAL_TIRITH = "/home/user/.hermes/profiles/example/bin/tirith"
 
 
 @pytest.mark.skipif(not os.path.exists(_REAL_TIRITH), reason="live tirith binary not present")

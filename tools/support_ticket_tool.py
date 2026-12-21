@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 # same pattern as every other Byrd-IT ES credential). t_890d8d8c: a prior
 # draft of this file shipped a live-looking key as a hardcoded fallback
 # default, which would have leaked into git history on commit; removed.
-ES_URL = os.getenv("ES_URL", "https://es1.byrd-it.com:443")
+ES_URL = os.getenv("ES_URL", "https://es.example.com:443")
 ES_API_KEY = os.getenv("ES_API_KEY", "")
 ES_INDEX = "byrd-it-support-tickets"
 ES_SSL_SKIP = os.getenv("ES_SSL_SKIP_VERIFY", "true").lower() in ("true", "1", "yes")
@@ -435,7 +435,7 @@ _CREATE_TICKET_SCHEMA = {
             "customer_name": {"type": "string", "description": "Customer's full name"},
             "customer_email": {"type": "string", "description": "Customer's email address (if known)"},
             "customer_telegram_id": {"type": "string", "description": "Customer's Telegram user ID (if known)"},
-            "site_name": {"type": "string", "description": "UniFi site name if applicable (e.g., 'Byrd_Ranch_Gate')"},
+            "site_name": {"type": "string", "description": "UniFi site name if applicable (e.g., 'Example_Gate')"},
             "subject": {"type": "string", "description": "Short summary of the issue (e.g., 'Main gate won't open')"},
             "description": {"type": "string", "description": "Detailed description of what the customer reported"},
             "category": {
