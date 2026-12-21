@@ -280,8 +280,8 @@ def test_kokoro_probe_uses_configured_target_and_one_deadline(monkeypatch):
         calls.append((url, timeout))
         raise requests.ConnectionError("down")
     monkeypatch.setattr("requests.get", down)
-    assert ts.KokoroStreamer.available({"base_url": "http://10.10.99.103:11640/v1"}) is False
-    assert calls[0][0].startswith("http://10.10.99.103:11640/v1/")
+    assert ts.KokoroStreamer.available({"base_url": "http://10.250.0.103:11640/v1"}) is False
+    assert calls[0][0].startswith("http://10.250.0.103:11640/v1/")
     assert [call[1] for call in calls] == [ts.KOKORO_PROBE_TIMEOUT_S, pytest.approx(0.6)]
 
 
