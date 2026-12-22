@@ -33,7 +33,8 @@ logger = logging.getLogger(__name__)
 # same pattern as every other Byrd-IT ES credential). t_890d8d8c: a prior
 # draft of this file shipped a live-looking key as a hardcoded fallback
 # default, which would have leaked into git history on commit; removed.
-ES_URL = os.getenv("ES_URL", "https://es.example.com:443")
+# No default address: the real one is private (ES_URL in the environment); unset switches the tools off.
+ES_URL = os.getenv("ES_URL", "")
 ES_API_KEY = os.getenv("ES_API_KEY", "")
 ES_INDEX = "byrd-it-support-tickets"
 ES_SSL_SKIP = os.getenv("ES_SSL_SKIP_VERIFY", "true").lower() in ("true", "1", "yes")
