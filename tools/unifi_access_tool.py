@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 # Path to the UniFi Site config
 # The real path comes from UNIFI_SITE_CONFIG (private settings); the default is under the user's own home.
-SITE_CONFIG_PATH = Path(os.environ.get("UNIFI_SITE_CONFIG") or (Path.home() / ".hermes" / "secrets" / "UniFi-Site.yaml"))
+SITE_CONFIG_PATH = Path(os.path.expanduser(os.environ.get("UNIFI_SITE_CONFIG") or "~/.hermes/secrets/UniFi-Site.yaml"))
 
 # SSL context that skips cert verification (Access uses self-signed certs)
 _SSL_CTX = ssl.create_default_context()
