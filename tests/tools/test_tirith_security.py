@@ -1025,10 +1025,11 @@ class TestLoopAnalysisIncompleteSuppressor:
                      "title": "some other title"}]) is False
 
 
-_REAL_TIRITH = "/home/user/.hermes/profiles/example/bin/tirith"
+# Path of a real tirith binary for the live tests; unset skips them (the real path is private).
+_REAL_TIRITH = os.environ.get("TIRITH_LIVE_BINARY", "")
 
 
-@pytest.mark.skipif(not os.path.exists(_REAL_TIRITH), reason="live tirith binary not present")
+@pytest.mark.skipif(not (_REAL_TIRITH and os.path.exists(_REAL_TIRITH)), reason="live tirith binary not present (set TIRITH_LIVE_BINARY)")
 class TestLoopSuppressorLiveBinary:
     """End-to-end against the real tirith 0.4.2 binary (no mocks).
 
